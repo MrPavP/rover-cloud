@@ -1,0 +1,35 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#101715"><title>Rover Cloud</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101715;color:#f6faf8;font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{width:min(100%,570px);margin:auto;padding:28px 20px 60px}header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}header{font-weight:750;font-size:23px;letter-spacing:-.7px}small,p{color:#acbcb5;line-height:1.55;font-size:14px;font-weight:400;letter-spacing:0}header small{font-size:12px}header small:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#c2f59a;margin-right:6px}h1{font-size:clamp(29px,7vw,39px);letter-spacing:-1.3px;margin:36px 0 8px}p{margin:5px 0 22px}button,a{font:inherit;font-weight:600;cursor:pointer;border:none;background:#27342f;color:white;border-radius:13px;padding:13px;text-decoration:none;display:inline-block;text-align:center}button:disabled{opacity:.42;cursor:default}#add{background:radial-gradient(ellipse at top,#2b4539,#1b2823);width:100%;height:166px;border:1px dashed #728b7d;border-radius:22px;display:grid;align-content:center;justify-items:center;gap:8px}#add b{display:block;color:#162116;background:#c2f59a;border-radius:15px;font:30px/44px sans-serif;width:44px;margin-bottom:4px}#go,a{background:#c2f59a;color:#142319}#go{width:100%;padding:17px;margin:16px 0}article,aside{background:#1b2622;padding:17px;border-radius:18px;margin-top:14px}article strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}article div{min-width:0}article button,article a{flex-shrink:0;font-size:14px}progress{width:100%;height:6px;accent-color:#c2f59a;margin-top:12px}.switch{display:flex;padding:4px;background:#101715;border-radius:14px;margin:14px 0 8px}.switch button{flex:1;background:none;color:#b9c9c1;font-size:14px}.switch .on{background:#374a40;color:#fff}aside{text-align:center}aside img{display:block;width:196px;max-width:100%;margin:16px auto}aside small{overflow-wrap:anywhere;display:block;user-select:all}footer{color:#9aaea4;font-size:13px;text-align:center;line-height:1.6}#msg{color:#ffcb98}
+</style>
+<main><header>Rover <small>Облако</small></header><section id="pair"></section>
+<h1>Видео для Range Rover</h1><p>Sport L494 &nbsp; / &nbsp; 2016</p>
+<input hidden id="files" type="file" multiple accept="video/*,.avi,.mkv,.mov,.mp4,.divx,.webm,.m4v,.ts,.wmv">
+<button id="add"><b>＋</b>Выбрать видео<small>Из галереи или файлов · до 100 МБ · до 10 минут · до 4K</small></button>
+<div id="msg" role="status"></div><section id="queue"></section>
+<article><div class="row"><strong>AVI · DX50</strong><small>640 × 480</small></div><small>29,97 кадра/с · MP3 стерео · 160 кбит/с</small>
+<div class="switch"><button id="fit" class="on">Вписать</button><button id="fill">Заполнить</button></div><small id="hint">Весь кадр с полями по краям при необходимости.</small></article>
+<button id="go" disabled>Конвертировать</button><footer>Оставьте страницу открытой до завершения.<br>Исходник удаляется после обработки.<br>Скачайте AVI в течение 15 минут.</footer></main>
+<script>
+const $=id=>document.getElementById(id),items=[];let mode='fit',busy=false;
+for(const m of ['fit','fill'])$(m).onclick=()=>{ $(mode).className='';mode=m;$(m).className='on';$('hint').textContent=m=='fit'?'Весь кадр с полями по краям при необходимости.':'Края видео будут обрезаны под формат 4:3.'}
+function sync(){let n=items.filter(i=>i.state=='wait').length;$('go').disabled=busy||!n;$('go').textContent=busy?'Обработка…':'Конвертировать'+(n?' · '+n:'');for(const id of ['add','fit','fill'])$(id).disabled=busy}
+$('add').onclick=()=>$('files').click();
+$('files').onchange=e=>{ $('msg').textContent='';for(const file of e.target.files){
+if(!file.size||file.size>104857600){$('msg').textContent='Проверьте размер файла — '+file.name;continue}
+let id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+let el=document.createElement('article');el.innerHTML='<div class="row"><div><strong></strong><small></small></div><button>Убрать</button></div><progress hidden max="100"></progress>';
+let find=s=>el.querySelector(s),btn=find('button'),label=find('small'),bar=find('progress');find('strong').textContent=file.name;label.textContent=(file.size/1048576).toFixed(1)+' МБ';
+let i={file,id,el,btn,label,bar,state:'wait'};items.push(i);$('queue').append(el);
+btn.onclick=()=>{if(i.state=='run'){i.cancel=true;if(i.x)i.x.abort();fetch('stop/'+id,{method:'POST',headers:{'X-Rover':'1'}}).catch(()=>{});return}items.splice(items.indexOf(i),1);el.remove();sync()}
+}e.target.value='';sync()};
+async function processFile(i){
+let {file,id,btn,bar,label}=i;i.state='run';btn.textContent='Стоп';bar.hidden=false;label.textContent='Передача…';
+try{await new Promise((ok,fail)=>{let x=i.x=new XMLHttpRequest();x.open('POST',mode+'/'+id);x.setRequestHeader('X-Rover','1');x.upload.onprogress=e=>{bar.value=100*e.loaded/file.size;label.textContent='Передача · '+Math.round(bar.value)+'%'};x.onload=()=>x.status==200?ok():fail(Error(x.responseText));x.onerror=()=>fail(Error('Нет связи с сервером'));x.onabort=()=>fail(Error('Остановлено'));x.send(file)});
+i.x=null;bar.removeAttribute('value');
+while(true){if(i.cancel)throw Error('Остановлено');let r=await fetch('status/'+id,{cache:'no-store'});let s=await r.text();if(!r.ok||s.startsWith('!'))throw Error(s.replace(/^!/,''));if(s=='OK')break;
+label.textContent=s.endsWith('%')?'Конвертация · '+s:s;if(s.endsWith('%'))bar.value=parseInt(s);await new Promise(f=>setTimeout(f,650))}
+i.state='done';label.textContent='Готово · скачайте за 15 мин';let a=document.createElement('a');a.textContent='Скачать AVI';a.href='avi/'+id;a.download=file.name.replace(/\.[^.]+$/,'')+'_RR.avi';btn.replaceWith(a)
+}catch(e){label.textContent=e.message||'Ошибка связи';btn.textContent='Повторить';i.state='failed';btn.onclick=()=>{if(!busy){i.state='wait';i.cancel=false;i.id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');$('go').onclick()}}}finally{bar.hidden=true;i.x=null}}
+$('go').onclick=async()=>{if(busy)return;busy=true;sync();for(const i of items.slice())if(i.state=='wait'&&items.includes(i))await processFile(i);busy=false;sync()};
+</script></html>
