@@ -4,9 +4,10 @@ from flask import Flask, request, send_file, Response, abort
 from concurrent.futures import ThreadPoolExecutor
 
 app=Flask(__name__,static_folder=None)
-app.config['MAX_CONTENT_LENGTH']=100*1024**2
+app.config['MAX_CONTENT_LENGTH']=8*1024**2
+MAX_FILE=1024**3
 password=os.environ['ROVER_PASSWORD'].encode()
-if len(password)<16: raise RuntimeError('Set ROVER_PASSWORD (16+ characters)')
+if not password: raise RuntimeError('Set ROVER_PASSWORD')
 root=Path(tempfile.mkdtemp(prefix='rover-'))
 jobs={}
 lock=threading.Lock()
@@ -56,8 +57,8 @@ def convert(d,j,mode):
         v=next(x for x in data['streams'] if x['codec_type']=='video' and not x.get('disposition',{}).get('attached_pic'))
         audio=any(x['codec_type']=='audio' for x in data['streams'])
         sec=float(data['format']['duration'])
-        if not 0<sec<=600 or v['width']*v['height']>4096*2160:
-            j['status']='!Максимум 10 минут и 4K'
+        if not 0<sec<=7200 or v['width']*v['height']>4096*2160:
+            j['status']='!Максимум 120 минут и 4K'
             return
         vf='scale=640:480:force_original_aspect_ratio='+('decrease:flags=bicubic,pad=640:480:(ow-iw)/2:(oh-ih)/2:black' if mode=='fit' else 'increase:flags=bicubic,crop=640:480')+',setsar=1'
         if v.get('color_transfer') in ('smpte2084','arib-std-b67'):
@@ -65,45 +66,67 @@ def convert(d,j,mode):
         cmd=['ffmpeg','-nostdin','-v','error','-progress','pipe:1','-nostats','-filter_threads','1','-threads','1','-protocol_whitelist','file','-format_whitelist',formats,'-i',str(src),'-map','0:V:0','-map','0:a:0?','-vf',vf]
         cmd+='-r 2997/100 -c:v libxvid -vtag DX50 -pix_fmt yuv420p -b:v 620863 -maxrate 900000 -bufsize 1800000 -bf 0 -g 30 -qmin 2 -qmax 8 -me_quality 6 -threads 1'.split()
         if audio:cmd+='-c:a libmp3lame -b:a 160k -ar 48000 -ac 2 -reservoir 1 -write_xing 0 -shortest'.split()
-        run(cmd+['-t','600','-f','avi',str(dst)],j,900,sec)
+        run(cmd+['-t','7200','-f','avi',str(dst)],j,21600,sec)
         src.unlink()
         j['status']='Проверка'
         r=probe(dst,j)
         wanted=dict(codec_name='mpeg4',codec_tag_string='DX50',width=640,height=480,pix_fmt='yuv420p',has_b_frames=0,r_frame_rate='2997/100')
         if not wanted.items()<=r['streams'][0].items() or float(r['format']['duration'])<sec-max(1,sec*.01):raise ValueError()
         if audio and not dict(codec_name='mp3',sample_rate='48000',channels=2,bit_rate='160000').items()<=r['streams'][1].items():raise ValueError()
-        run(['ffmpeg','-nostdin','-v','error','-xerror','-threads','1','-i',str(dst),'-map','0','-f','null','-'],j,180)
+        run(['ffmpeg','-nostdin','-v','error','-xerror','-threads','1','-i',str(dst),'-map','0','-f','null','-'],j,3600)
         j['status']='OK'
     except Exception:
         j['status']='!Остановлено' if j['stop'] else '!Ошибка обработки. Проверьте формат и длину видео.'
     finally:
         src.unlink(missing_ok=True)
         if j['status']!='OK':dst.unlink(missing_ok=True)
-        j['expiry']=time.monotonic()+900
+        j['expiry']=time.monotonic()+1800
 
 @app.route('/<action>/<key>',methods=['GET','POST'])
 def api(action,key):
     if not re.fullmatch('[a-f0-9]{32}',key):abort(404)
     d=root/key
     if action in ('fit','fill') and request.method=='POST':
-        if not request.content_length or request.content_length>app.config['MAX_CONTENT_LENGTH']:return 'До 100 МБ',413
+        size=request.content_length or 0
+        total=request.headers.get('X-Total',size,type=int)
+        offset=request.headers.get('X-Offset',0,type=int)
+        if not 0<size<=app.config['MAX_CONTENT_LENGTH'] or not 0<=offset<offset+size<=total<=MAX_FILE:
+            return 'Максимальный размер файла — 1 ГБ',413
         with lock:
-            if key in jobs or len(jobs)>=20:return 'Очередь заполнена',429
-            jobs[key]=j=dict(status='В очереди',stop=False,proc=None,expiry=float('inf'))
+            j=jobs.get(key)
+            if j is None:
+                if offset:return 'Загрузка истекла',409
+                if len(jobs)>=20:return 'Очередь заполнена',429
+                if shutil.disk_usage(root).free<total+1024**3:return 'Недостаточно места на сервере',507
+                d.mkdir()
+                jobs[key]=j=dict(status='Загрузка',stop=False,proc=None,expiry=float('inf'),offset=0,total=total,mode=action,busy=False)
+            if j['busy'] or j['stop'] or j['offset']!=offset or j['total']!=total or j['mode']!=action:
+                return 'Повторите загрузку',409
+            j['busy']=True
+            j['expiry']=float('inf')
         try:
-            d.mkdir()
-            with (d/'input').open('xb') as f:shutil.copyfileobj(request.stream,f,128*1024)
-            pool.submit(convert,d,j,action)
+            with (d/'input').open('ab') as f:shutil.copyfileobj(request.stream,f,128*1024)
+            with lock:
+                j['offset']+=size
+                if j['stop']:
+                    j['expiry']=0
+                    return 'Остановлено',409
+                if j['offset']==total:
+                    j['status']='В очереди'
+                    pool.submit(convert,d,j,action)
+                else:
+                    j['expiry']=time.monotonic()+900
+                    j['busy']=False
         except Exception:
-            shutil.rmtree(d,ignore_errors=True)
-            with lock:jobs.pop(key,None)
+            j['expiry']=0
             raise
         return 'OK'
     j=jobs.get(key)
-    if not j:return 'Срок хранения истёк',404
+    if not j or j['expiry']<=time.monotonic():return 'Срок хранения истёк',404
     if action=='status':return Response(j['status'],mimetype='text/plain')
     if action=='stop' and request.method=='POST':
         j['stop']=True
+        if not j['busy']:j['expiry']=0
         p=j['proc']
         if p:p.kill()
         return 'OK'
