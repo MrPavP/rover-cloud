@@ -21,7 +21,7 @@ def too_large(error):
 
 @app.before_request
 def auth():
-    if request.endpoint=='panel':return
+    if request.endpoint in ('panel','ydin','horse_photo'):return
     if request.path=='/health':return 'OK'
     a=request.authorization
     if not a or a.type!='basic' or not (secrets.compare_digest((a.password or '').encode(),password) if a.username=='rover' else admin.permit(a.username,a.password or '')):
@@ -37,6 +37,14 @@ def secure(r):
 def presence():return '',204
 @app.get('/')
 def home():return send_file('index.html')
+@app.get('/ydin',strict_slashes=False)
+def ydin():
+    return Response(Path(__file__).with_name('ydin.html').read_text(encoding='utf-8'),headers={'X-Robots-Tag':'noindex, nofollow'},mimetype='text/html')
+
+@app.get('/ydin/horse.jpg')
+def horse_photo():
+    return send_file('horse.jpg',mimetype='image/jpeg')
+
 
 formats='mov,mp4,m4a,3gp,3g2,mj2,avi,matroska,webm,mpeg,mpegts,flv,asf'
 def run(args,j,timeout=600,seconds=0):
