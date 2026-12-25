@@ -4,7 +4,8 @@ from flask import Flask, request, send_file, Response, abort
 from concurrent.futures import ThreadPoolExecutor
 
 app=Flask(__name__,static_folder=None)
-app.config['MAX_CONTENT_LENGTH']=8*1024**2
+CHUNK_SIZE=8*1024**2
+app.config['MAX_CONTENT_LENGTH']=CHUNK_SIZE+1024**2
 MAX_FILE=1024**3
 password=os.environ['ROVER_PASSWORD'].encode()
 if not password: raise RuntimeError('Set ROVER_PASSWORD')
@@ -12,6 +13,10 @@ root=Path(tempfile.mkdtemp(prefix='rover-'))
 jobs={}
 lock=threading.Lock()
 pool=ThreadPoolExecutor(1)
+@app.errorhandler(413)
+def too_large(error):
+    return Response('Ошибка размера загрузки. Обновите страницу и выберите файл до 1 ГБ.',413,mimetype='text/plain')
+
 @app.before_request
 def auth():
     if request.path=='/health':return 'OK'
@@ -90,7 +95,7 @@ def api(action,key):
         size=request.content_length or 0
         total=request.headers.get('X-Total',size,type=int)
         offset=request.headers.get('X-Offset',0,type=int)
-        if not 0<size<=app.config['MAX_CONTENT_LENGTH'] or not 0<=offset<offset+size<=total<=MAX_FILE:
+        if not 0<size<=CHUNK_SIZE or not 0<=offset<offset+size<=total<=MAX_FILE:
             return 'Максимальный размер файла — 1 ГБ',413
         with lock:
             j=jobs.get(key)
@@ -105,7 +110,13 @@ def api(action,key):
             j['busy']=True
             j['expiry']=float('inf')
         try:
-            with (d/'input').open('ab') as f:shutil.copyfileobj(request.stream,f,128*1024)
+            with (d/'input').open('ab') as f:
+                remaining=size
+                while remaining:
+                    block=request.stream.read(min(remaining,128*1024))
+                    if not block: raise ConnectionError('Incomplete upload')
+                    f.write(block)
+                    remaining-=len(block)
             with lock:
                 j['offset']+=size
                 if j['stop']:
