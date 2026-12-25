@@ -9,8 +9,9 @@
 <div id="msg" role="status"></div><section id="queue"></section>
 <article><div class="row"><strong>AVI · DX50</strong><small>640 × 480</small></div><small>29,97 кадра/с · MP3 стерео · 160 кбит/с</small>
 <div class="switch"><button id="fit" class="on">Вписать</button><button id="fill">Заполнить</button></div><small id="hint">Весь кадр с полями по краям при необходимости.</small></article>
-<button id="go" disabled>Конвертировать</button><footer>Оставьте страницу открытой до завершения.<br>Исходник удаляется после обработки.<br>Скачайте AVI в течение 30 минут.</footer></main>
+<button id="go" disabled>Конвертировать</button><footer>Оставьте страницу открытой до завершения.<br>Исходник удаляется после обработки.<br>Скачайте AVI в течение 30 минут.<br>Для статистики администратор видит логин, сеанс, тип устройства, браузер, время активности, количество и общий размер обработанных видео. Записи удаляются через сутки неактивности.</footer></main>
 <script>
+setInterval(()=>{if(!document.hidden)fetch('/presence',{cache:'no-store'}).catch(()=>{})},45000);
 const $=id=>document.getElementById(id),items=[];let mode='fit',busy=false;
 for(const m of ['fit','fill'])$(m).onclick=()=>{ $(mode).className='';mode=m;$(m).className='on';$('hint').textContent=m=='fit'?'Весь кадр с полями по краям при необходимости.':'Края видео будут обрезаны под формат 4:3.'}
 function sync(){let n=items.filter(i=>i.state=='wait').length;$('go').disabled=busy||!n;$('go').textContent=busy?'Обработка…':'Конвертировать'+(n?' · '+n:'');for(const id of ['add','fit','fill'])$(id).disabled=busy}

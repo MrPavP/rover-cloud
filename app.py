@@ -1,9 +1,11 @@
 import os, secrets, tempfile, time, threading, subprocess as sp, json, shutil, re
 from pathlib import Path
-from flask import Flask, request, send_file, Response, abort
+from flask import Flask, request, send_file, Response, abort, g
 from concurrent.futures import ThreadPoolExecutor
 
+import admin
 app=Flask(__name__,static_folder=None)
+admin.setup(app)
 CHUNK_SIZE=8*1024**2
 app.config['MAX_CONTENT_LENGTH']=CHUNK_SIZE+1024**2
 MAX_FILE=1024**3
@@ -19,15 +21,20 @@ def too_large(error):
 
 @app.before_request
 def auth():
+    if request.endpoint=='panel':return
     if request.path=='/health':return 'OK'
     a=request.authorization
-    if not a or a.type!='basic' or a.username!='rover' or not secrets.compare_digest((a.password or '').encode(),password):
+    if not a or a.type!='basic' or not (secrets.compare_digest((a.password or '').encode(),password) if a.username=='rover' else admin.permit(a.username,a.password or '')):
+        if a: admin.failed()
         return Response('Rover',401,{'WWW-Authenticate':'Basic realm="Rover", charset="UTF-8"'})
+    if request.path=='/' or request.path=='/presence' or request.endpoint=='api':admin.visit(a.username)
     if request.method=='POST' and request.headers.get('X-Rover')!='1':abort(403)
 @app.after_request
 def secure(r):
     r.headers.update({'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'})
     return r
+@app.get('/presence')
+def presence():return '',204
 @app.get('/')
 def home():return send_file('index.html')
 
@@ -79,6 +86,7 @@ def convert(d,j,mode):
         if not wanted.items()<=r['streams'][0].items() or float(r['format']['duration'])<sec-max(1,sec*.01):raise ValueError()
         if audio and not dict(codec_name='mp3',sample_rate='48000',channels=2,bit_rate='160000').items()<=r['streams'][1].items():raise ValueError()
         run(['ffmpeg','-nostdin','-v','error','-xerror','-threads','1','-i',str(dst),'-map','0','-f','null','-'],j,3600)
+        admin.completed(j)
         j['status']='OK'
     except Exception:
         j['status']='!Остановлено' if j['stop'] else '!Ошибка обработки. Проверьте формат и длину видео.'
@@ -104,7 +112,7 @@ def api(action,key):
                 if len(jobs)>=20:return 'Очередь заполнена',429
                 if shutil.disk_usage(root).free<total+1024**3:return 'Недостаточно места на сервере',507
                 d.mkdir()
-                jobs[key]=j=dict(status='Загрузка',stop=False,proc=None,expiry=float('inf'),offset=0,total=total,mode=action,busy=False)
+                jobs[key]=j=dict(sid=g.sid,status='Загрузка',stop=False,proc=None,expiry=float('inf'),offset=0,total=total,mode=action,busy=False)
             if j['busy'] or j['stop'] or j['offset']!=offset or j['total']!=total or j['mode']!=action:
                 return 'Повторите загрузку',409
             j['busy']=True
@@ -147,6 +155,7 @@ def api(action,key):
 def clean():
     while True:
         time.sleep(5)
+        admin.clean()
         with lock:
             for k,j in list(jobs.items()):
                 if j['expiry']<=time.monotonic():
